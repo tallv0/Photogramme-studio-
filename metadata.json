@@ -1,0 +1,6 @@
+{
+  "name": "Photogramme",
+  "description": "Studio local 100 % hors ligne d'extraction d'images vidéo image par image, analyse de netteté réelle, déduplication dHash et export non destructif.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

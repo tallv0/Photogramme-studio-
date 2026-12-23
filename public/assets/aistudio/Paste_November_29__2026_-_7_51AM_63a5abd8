@@ -1,0 +1,395 @@
+1. Résumé de la solution
+
+Photogramme est un studio Android hors ligne qui permet de choisir une vidéo locale, de parcourir ses images à la frame, de sélectionner des passages, d’extraire des captures, de les trier selon leur netteté et de les exporter. Les vidéos et les analyses ne sont envoyées à aucun serveur.
+
+La première version doit d’abord rendre fiable le parcours essentiel : **ouvrir une vidéo → connaître ses caractéristiques → avancer image par image → capturer → retrouver la capture → exporter un JPEG ou un PNG**. Les analyses coûteuses, les formats moins universels et les sorties spéciales viennent ensuite, sur une base mesurée et testée sur de vrais appareils.
+
+L’interface adopte une inspiration iOS — titres lisibles, surfaces calmes, séparateurs fins, gestes évidents, animations courtes — tout en restant une application Android : Jetpack Compose, composants accessibles, navigation système, sélecteur de documents Android et bouton de partage natif. Il s’agit d’une direction visuelle, pas d’une copie des éléments de marque Apple.
+
+## 2. Décisions produit et réalités Android
+
+| Demande initiale | Choix Android natif | Conséquence à afficher à l’utilisateur |
+|---|---|---|
+| `share_target` et Service Worker | Ce mécanisme relève d’une PWA. L’app native reçoit les vidéos avec des filtres Android `ACTION_SEND` et `ACTION_SEND_MULTIPLE`, puis ouvre le studio. | Une vidéo peut être partagée vers Photogramme depuis la Galerie ou le gestionnaire de fichiers. |
+| IndexedDB, OPFS, LocalStorage | Ils n’existent pas dans une app native. Utiliser Room pour les projets, DataStore pour les préférences, le stockage privé de l’app pour les miniatures et les captures de travail, et le Storage Access Framework (SAF) pour choisir une source ou une destination. | L’app ne demande pas l’accès global aux photos ou aux fichiers. Le droit d’accès à la vidéo peut devoir être renouvelé si le fichier est déplacé ou supprimé. |
+| Tous les conteneurs et codecs, sur tous les téléphones | Le conteneur ne garantit pas que le codec, le profil, la profondeur couleur ou le décodeur matériel soient compatibles. Media3 et Android utilisent les décodeurs disponibles sur l’appareil. AVI et certains MKV/MOV sont particulièrement variables. | Faire un test de lecture/échantillonnage à l’import, indiquer ce qui est supporté sur cet appareil, expliquer l’échec et proposer un autre fichier. Ne jamais afficher « compatible » sur la seule base de l’extension. |
+| Extraction I-frame « sans décodage » | Le démultiplexeur peut repérer les échantillons de synchronisation/I-frames et éviter le décodage des trames P/B intermédiaires. Il faut néanmoins décoder l’échantillon retenu pour produire une image bitmap. Le point de synchronisation, les timestamps et la précision d’accès dépendent du flux. | Nommer le mode « images-clés » et le présenter comme rapide, sans promettre une capture exacte pour tout codec. |
+| Lecture arrière fluide | Android n’offre pas une lecture arrière matérielle universelle. Décoder les GOP en avant dans un cache borné, puis présenter les images en ordre inverse. | Le mode arrière peut ralentir sur un téléphone peu puissant ; le cache doit rester plafonné. |
+| FaceDetector du navigateur | `window.FaceDetector` n’est pas une API Android native de référence. Si l’analyse visage/yeux est retenue, intégrer un modèle hors ligne, par exemple ML Kit avec la variante bundled, et la traiter comme une option. Le modèle bundled ajoute environ 6,9 Mo selon la documentation consultée. [ML Kit Android face detection](https://developers.google.com/ml-kit/vision/face-detection/android) | La détection doit être désactivable, sans téléchargement silencieux. Elle détecte des visages et la probabilité d’yeux ouverts ; elle ne reconnaît pas l’identité d’une personne. |
+| AVIF disponible partout | Ne pas supposer qu’un encodeur AV1 image est présent ni qu’il se comporte pareil sur chaque version Android. Vérifier la capacité au démarrage et le résultat d’encodage. Si l’encodeur échoue, désactiver AVIF ou proposer un format de repli après confirmation. | N’afficher AVIF comme disponible que si l’appareil réussit un test réel d’encodage. JPEG, PNG et WebP sont les formats prioritaires. |
+| Zéro octet réseau mesuré par l’app | L’intention doit être vérifiable dans l’APK : aucune permission Internet, aucun SDK analytique, aucun modèle téléchargé, aucune requête réseau. Une étiquette « 0 octet » ne constitue pas à elle seule une preuve de mesure système. | Afficher le statut fondé sur la configuration et les tests, par exemple « Aucun accès réseau déclaré », et réserver le compteur exact à une mesure instrumentée. |
+| Persistance « garantie » par l’app | Android donne un accès au document choisi, pas une garantie qu’un fichier externe existera toujours. Sauvegarder l’URI et les permissions persistantes lorsque le contrat du sélecteur le permet, vérifier l’accès à la réouverture et prévoir « Rechoisir le fichier ». | La réouverture doit expliquer clairement les sources introuvables. |
+| Partage et presse-papiers Web | Utiliser le Sharesheet Android avec `Intent.createChooser`, `ACTION_SEND` et `ClipData`; le presse-papiers passe par `ClipboardManager`. | Le partage reste déclenché par un geste explicite de la personne. |
+
+**Règle de périmètre :** pour fournir une compatibilité quasi universelle des conteneurs et codecs, il faudra évaluer un moteur de décodage natif supplémentaire, ses licences, le poids de l’APK, ses ABI et son entretien de sécurité. Ne pas ajouter FFmpegKit historique sans audit : le projet a été retiré. Commencer par Media3 et une matrice de compatibilité honnête.
+
+## 3. Référentiel technique vérifié
+
+Les versions sont à pinner dans le catalogue Gradle et à revalider au lancement du développement. À la date de cadrage, Media3 **1.11.1** est la version stable publiée le 11 novembre 2026. Le module de frames est `androidx.media3:media3-inspector-frame`; la classe est `androidx.media3.inspector.frame.FrameExtractor`. Le guide officiel décrit `getFrame()` comme asynchrone et recommande de fermer l’extracteur (`AutoCloseable`). [Media3 release notes](https://developer.android.com/jetpack/androidx/releases/media3) [Frame extraction guide](https://developer.android.com/media/media3/inspector/extract-frames)
+
+Google Play exige depuis le 31 août 2026 qu’une nouvelle application téléphone/tablette et ses mises à jour ciblent au moins Android 16, API 36. Utiliser `targetSdk = 36` ou plus au moment de publier, puis retester les changements de comportement associés à la version ciblée. [Google Play target API level](https://developer.android.com/google/play/requirements/target-sdk)
+
+Pour les applications qui ciblent Android 15 ou ultérieur, les services foreground `mediaProcessing` sont limités à six heures au total sur une période de 24 heures en arrière-plan ; le service doit gérer `onTimeout()` et s’arrêter rapidement. Utiliser WorkManager pour les traitements différables et réserver le service foreground aux traitements longs lancés explicitement par la personne. [Foreground service timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout)
+
+La version stable de Jetpack Compose de novembre 2026 est la BOM `2026.11.01`; elle demande une chaîne Kotlin/SDK compatible (Kotlin 2.2 ou ultérieur et compileSdk documenté). Si le SDK stable disponible dans Android Studio ne correspond pas à cette exigence, choisir une BOM stable compatible plutôt que forcer une plateforme en préversion. Le niveau `targetSdk` reste une décision distincte de `compileSdk`. [Jetpack Compose, novembre 2026](https://developer.android.com/blog/posts/jetpack-compose-november-2026-release)[Compose dependencies](https://developer.android.com/develop/ui/compose/setup-compose-dependencies-and-compiler)
+
+## 4. Architecture recommandée
+
+### 4.1 Principes
+
+- Une seule activité Compose, avec Navigation Compose et navigation adaptative : barre de navigation inférieure sur téléphone, rail ou navigation latérale sur grand écran.
+- Architecture par fonctionnalités, avec séparation stricte **UI → cas d’usage → dépôts → stockage/décodage**.
+- Les calculs de netteté, déduplication et sélection d’images sont des fonctions Kotlin pures lorsque possible ; ils sont testables sans interface Android.
+- Les opérations coûteuses sont annulables, bornées en mémoire et pilotées par une file de tâches persistée. L’interface collecte leur progression depuis un ViewModel/Flow.
+- Une vidéo n’est jamais chargée entièrement en mémoire. Les bitmaps de capture sont écrits au fil de l’eau ; la galerie ne garde que des miniatures en mémoire.
+- Toutes les dates/timestamps internes sont conservés sans perte en microsecondes de présentation (`presentationTimeUs`) et non déduits d’un simple calcul `frame / fps` pour les vidéos VFR.
+
+### 4.2 Diagramme de composants
+
+```mermaid
+flowchart TD
+  UI[Jetpack Compose : Import, Studio, Galerie, Export, Bibliothèque, Réglages]
+  VM[ViewModels et états de l'écran]
+  UC[Cas d’usage Kotlin : Importer, Capturer, Analyser, Exporter]
+  DB[Room : projets, plages, marqueurs, captures, tâches]
+  DS[DataStore : préférences et préréglages]
+  SAF[ContentResolver et SAF : URIs source/destination]
+  M3[Media3 : lecteur, métadonnées, FrameExtractor]
+  MX[MediaExtractor : échantillons et images-clés]
+  WK[WorkManager : tâches annulables et progression]
+  FS[Stockage privé : captures de travail et miniatures]
+  OUT[DocumentsContract / SAF : livrables choisis]
+  ANA[Analyse locale : netteté, scène, dHash, filtres]
+  UI --> VM --> UC
+  UC --> DB
+  UC --> DS
+  UC --> SAF
+  UC --> M3
+  UC --> MX
+  UC --> WK
+  WK --> M3
+  WK --> ANA
+  WK --> FS
+  FS --> DB
+  UC --> OUT
+```
+
+### 4.3 Modules et responsabilités
+
+| Module | Responsabilités |
+|---|---|
+| `core:model` | `Project`, `VideoSource`, `TimeRange`, `Marker`, `Capture`, `Collection`, `ExportPreset`, `JobState` et erreurs métier. Aucun code UI. |
+| `core:media` | Sélection des pistes, métadonnées, timestamps, orientation/couleur, lecture Media3, extraction d’images et index de sync samples. Fermeture déterministe des ressources. |
+| `core:analysis` | Normalisation de luminance, Laplacien, Tenengrad, tenseur de structure, score, histogramme/scènes, rejet noir/blanc/uni, dHash et déduplication. |
+| `core:export` | Rendu non destructif, crop/rotation/miroir, redimensionnement, compression, nommage, EXIF/sidecar, contact sheet, PDF et partage. Vérification des capacités avant de proposer chaque format. |
+| `data:local` | Room, DAO, transactions et migrations. Les URI sont conservées comme URI `content://`, jamais converties en chemin de fichier supposé. |
+| `data:settings` | DataStore pour thème, langue, accent, accessibilité, paramètres d’analyse et préréglages. Pas de préférence stockée pour les secrets. |
+| `feature:import` | SAF, réception Share Intent, validation du fichier, file d’attente et métadonnées. |
+| `feature:studio` | Lecteur, timecode, zoom, grille, histogramme, filmstrip, plages, marqueurs et transport. |
+| `feature:gallery` | Galerie virtualisée, tri, filtres, sélection multiple, lightbox, comparaison, favori, corbeille et historique. |
+| `feature:export` | Presets, aperçu, paramètres de sortie, progression, annulation et rapport final. |
+| `feature:library` | Recherche et réouverture des projets, état des URI, stockage et import/export JSON des préférences/projets. |
+| `feature:settings` | Langues, thèmes, accessibilité, confidentialité et paramètres de performance. |
+| `work:extraction` | WorkManager, progression, reprise de tâches définies, notification foreground si nécessaire, annulation et nettoyage. |
+
+### 4.4 Arborescence de départ
+
+```text
+app/src/main/java/com/photogramme/
+  MainActivity.kt
+  PhotogrammeApp.kt
+  navigation/AppNavHost.kt
+  design/PhotogrammeTheme.kt
+  core/model/
+  core/media/Media3VideoSource.kt
+  core/media/FrameRepository.kt
+  core/analysis/SharpnessAnalyzer.kt
+  core/analysis/SceneDetector.kt
+  core/analysis/PerceptualHash.kt
+  core/export/ImageRenderer.kt
+  core/export/ImageWriter.kt
+  data/local/PhotogrammeDatabase.kt
+  data/local/dao/
+  data/local/entity/
+  data/settings/PreferencesRepository.kt
+  feature/import/
+  feature/studio/
+  feature/gallery/
+  feature/export/
+  feature/library/
+  feature/settings/
+  work/ExtractionWorker.kt
+  work/ExportWorker.kt
+  res/values/strings.xml
+  res/values-fr/strings.xml
+  res/values-de/strings.xml
+  res/values-es/strings.xml
+  res/values-zh-rCN/strings.xml
+```
+
+## 5. Dépendances et démarrage du projet
+
+Créer dans Android Studio un projet **Empty Activity**, Kotlin DSL, namespace `com.photogramme`, avec une seule activité Compose. Utiliser un catalogue de versions Gradle (`gradle/libs.versions.toml`) et pinner tous les artefacts. Ne pas copier des versions `+` ou des versions alpha dans une version de production.
+
+Base Media3 à aligner sur une seule version :
+
+```kotlin
+dependencies {
+    val media3 = "1.11.1"
+
+    implementation(platform("androidx.compose:compose-bom:2026.11.01"))
+    implementation("androidx.compose.material3:material3")
+    implementation("androidx.activity:activity-compose:<version-stable-du-projet>")
+    implementation("androidx.navigation:navigation-compose:<version-stable-du-projet>")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:<version-stable-du-projet>")
+
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
+    implementation("androidx.media3:media3-extractor:$media3")
+    implementation("androidx.media3:media3-inspector:$media3")
+    implementation("androidx.media3:media3-inspector-frame:$media3")
+
+    implementation("androidx.room:room-ktx:<version-stable-du-projet>")
+    implementation("androidx.work:work-runtime-ktx:<version-stable-du-projet>")
+    implementation("androidx.datastore:datastore-preferences:<version-stable-du-projet>")
+    implementation("androidx.exifinterface:exifinterface:<version-stable-du-projet>")
+    implementation("androidx.documentfile:documentfile:<version-stable-du-projet>")
+}
+```
+
+Les valeurs entre chevrons sont à choisir dans les releases stables compatibles au moment où le dépôt est créé, puis à figer dans le catalogue ; elles ne sont pas des versions Gradle littérales. Ajouter KSP pour le compilateur Room. Ajouter ML Kit **bundled** uniquement si l’option Visages/yeux fait partie de la livraison : la dépendance documentée est `com.google.mlkit:face-detection:16.1.7`, et le modèle doit être inclus dans l’APK pour fonctionner sans téléchargement. [ML Kit Android face detection](https://developers.google.com/ml-kit/vision/face-detection/android)
+
+### 5.1 Paramètres SDK
+
+- `targetSdk = 36` pour une publication Play à la date de ce cadrage ; valider de nouveau la règle au moment de l’envoi.
+- `compileSdk` et AGP doivent correspondre à la BOM Compose choisie et à l’Android Studio stable utilisé par l’équipe.
+- `minSdk` conseillé : API 26 comme point de départ produit, à confirmer après test de Media3, des formats image et de la base d’appareils cible. Si l’audience exige des appareils plus anciens, établir une matrice dédiée plutôt que supposer une compatibilité identique.
+- Cibles ABI : au minimum `arm64-v8a`; inclure `x86_64` pour les émulateurs et tests si la taille de l’APK le permet.
+
+### 5.2 Permissions et manifeste
+
+Ne pas demander `READ_EXTERNAL_STORAGE`, `MANAGE_EXTERNAL_STORAGE`, `ACCESS_MEDIA_LOCATION` ou `INTERNET` pour le flux de base. Le sélecteur système fournit l’URI et un droit d’accès limité au document choisi. N’ajouter que les permissions nécessaires aux fonctions effectivement livrées.
+
+Si un traitement long doit rester visible lorsque l’app passe en arrière-plan, déclarer et tester le type de service adapté à la version Android cible, lancer l’opération depuis une action explicite et traiter le timeout Android 15+. WorkManager demeure le mécanisme de base pour le travail différable.
+
+Déclarer `allowBackup="false"` si le contrat de confidentialité interdit la synchronisation automatique des projets/fichiers. Les sauvegardes JSON manuelles restent possibles après confirmation et vers l’emplacement SAF choisi.
+
+### 5.3 Sélecteur de vidéo et partage Android
+
+Pour l’import manuel, utiliser `ActivityResultContracts.OpenDocument()` avec `video/*`. À la réception d’un URI, sauvegarder la permission persistante de lecture quand le fournisseur le permet, écrire un `VideoSource` dans Room, puis analyser le fichier sans bloquer l’interface. Pour une vidéo reçue par partage, traiter l’URI temporaire immédiatement ou la copier dans un fichier de travail privé si une tâche différée en dépend ; ne jamais conserver une permission temporaire comme si elle était persistante.
+
+Configurer les filtres `ACTION_SEND` (et `ACTION_SEND_MULTIPLE` si la file multi-vidéos est livrée), MIME `video/*`, `DEFAULT` et `EXTRA_STREAM`. Les URL `content://` reçues doivent être validées avant tout accès.
+
+## 6. Modèle de données et stockage
+
+### 6.1 Tables Room proposées
+
+| Table | Champs principaux | Contraintes |
+|---|---|---|
+| `ProjectEntity` | `id`, `title`, `createdAt`, `updatedAt`, `sourceUri`, `sourceDisplayName`, `mimeType`, `sourceSizeBytes`, `durationUs`, `width`, `height`, `rotationDegrees`, `nominalFrameRate`, `codec`, `colorInfo`, `sourceAccessState` | `sourceUri` peut devenir illisible ; le projet reste consultable et affiche la reconnexion. |
+| `RangeEntity` | `id`, `projectId`, `startUs`, `endUs`, `enabled`, `label`, `orderIndex`, `loopEnabled` | Invariant : début ≤ fin et bornes dans la durée source. |
+| `MarkerEntity` | `id`, `projectId`, `timeUs`, `label`, `colorId`, `createdAt` | Index par projet et temps. |
+| `CaptureEntity` | `id`, `projectId`, `timeUs`, `frameIndex`, `sharpnessRaw`, `sharpnessNormalized`, `dHash`, `width`, `height`, `imageUri`, `favorite`, `duplicateOf`, `deletedAt` | Stocker l’image hors de Room ; indexer projet, temps, score et état. |
+| `CollectionEntity` / `CaptureCollectionCrossRef` | `id`, `name`, `createdAt`, `captureId`, `collectionId` | Une capture peut appartenir à plusieurs collections. |
+| `TagEntity` / `CaptureTagCrossRef` | `id`, `name`, relations | Normaliser le nom du tag ; pas de doublon sensible à la casse. |
+| `ExtractionJobEntity` | `id`, `projectId`, `mode`, `settingsJson`, `state`, `nextRangeIndex`, `nextTimeUs`, `processedCount`, `expectedCount`, `startedAt`, `updatedAt`, `errorCode` | Une mise à jour de progression doit être transactionnelle et tolérer l’arrêt du processus. |
+| `ExportPresetEntity` | `id`, `name`, `settingsJson`, `isBuiltIn`, `updatedAt` | Les préréglages intégrés sont migrables ; les préréglages utilisateur restent locaux. |
+
+Préférences globales (langue, thème, accent, accessibilité, paramètres par défaut) dans DataStore. Paramètres propres à un projet dans Room, afin que « Rouvrir » restaure l’état du projet sans écraser les préférences globales.
+
+### 6.2 Règles de stockage
+
+- Source vidéo : référence URI SAF ; ne pas copier systématiquement une vidéo de plusieurs gigaoctets.
+- Images extraites et exports temporaires : stockage privé de l’app, écrit atomiquement (`.part` puis renommage), puis enregistrées dans Room. Supprimer le fichier si l’écriture Room échoue.
+- Export final : dossier/URI choisi via SAF. Fournir « Enregistrer sous » ou un dossier de destination autorisé ; ne pas supposer un chemin absolu partagé.
+- Filmstrip, aperçu décodé et graphiques : cache effaçable, plafonné en octets et en nombre d’entrées.
+- État du quota : calculer le poids réellement utilisé par les dossiers de l’app et estimer l’espace disponible via les API Android appropriées ; indiquer que la disponibilité du fournisseur SAF n’est qu’une estimation.
+- « Zéro historique » : ne pas créer de projet/historique durable ; supprimer à la fin les captures temporaires et paramètres liés au média. Les exports explicitement enregistrés dans le dossier utilisateur ne sont supprimés qu’après confirmation.
+- « Vider l’historique » : confirmation, suppression des lignes Room et des fichiers associés dans une opération réconciliable. Journaliser les échecs de suppression et proposer une seconde tentative ; ne jamais laisser une ligne qui pointe silencieusement vers un fichier manquant.
+- Import/export JSON : versionner le schéma (`schemaVersion`), valider les entrées, refuser les chemins arbitraires et ne jamais embarquer de vidéo/bitmap dans le JSON.
+
+## 7. Spécification fonctionnelle par onglet
+
+### A. Import
+
+1. Ouvrir un document, recevoir un partage Android, ou ajouter plusieurs URI à une file.
+2. Afficher le nom réel, le type MIME, la taille et l’état du droit d’accès.
+3. Analyser les pistes vidéo/audio, durée, dimensions, cadence nominale, codec, rotation, couleur/HDR et timestamps dès que possible.
+4. Indiquer CFR/VFR seulement après lecture d’un échantillon de timestamps suffisant ; sinon afficher « cadence variable ou non déterminée », pas une certitude artificielle.
+5. Tester une extraction d’image avant de déclarer le format prêt.
+6. Fournir une erreur actionnable : type non pris en charge, URI expirée, décodeur indisponible, vidéo endommagée, manque d’espace.
+
+### B. Studio
+
+- Lecteur Media3 et aperçu de frame ; timecode `HH:MM:SS:FF`, avec le timestamp PTS comme référence pour VFR.
+- Commandes tactiles dédiées : image précédente/suivante, ±10, plan-clé précédent/suivant, lecture/pause, vitesse prédéfinie et vitesse personnalisée.
+- Zoom et panoramique jusqu’au pixel, avec reset et zoom centré sur le pointeur/point de pincement.
+- Superpositions indépendantes : tiers, centre, zones de sécurité, histogramme luminance/RGB. Aucun overlay ne doit être imprimé dans l’export sauf option explicite.
+- Timeline virtualisée : filmstrip échantillonné, playhead, zoom/scroll, plages multiples, marqueurs, snaps activables, heatmap de netteté. Les miniatures sont créées en tâche de fond et regroupées en lots.
+- Lecture arrière : buffer de GOP, limite mémoire, signalement si le débit n’est pas tenable.
+- Raccourcis : flèches ±1 frame, Maj + flèches ±10, Ctrl + flèches plan-clé, Espace/C capture, I/O début/fin, M marqueur, Ctrl/Cmd+K palette. Chaque action clavier doit avoir son équivalent tactile.
+
+### C. Six modes d’extraction
+
+| Mode | Règle de sélection | Cas à tester |
+|---|---|---|
+| Manuel | Capture de l’image actuellement affichée. | Plusieurs captures successives, fin de vidéo, son/haptique coupés. |
+| Intervalle | Avancer dans chaque plage par durée en secondes ou nombre de frames. | Intervalle de 0,01 s, VFR, valeur invalide, doublon entre deux plages. |
+| Nombre fixe | Distribuer N captures uniformément par plage ; si N=1, choisir et indiquer la règle (milieu de plage recommandé). | Plage d’un frame, plage très courte, N supérieur au nombre de frames uniques. |
+| Détection de scènes | Comparer luminance/histogramme entre candidats et appliquer seuil + écart minimal. | Coupes dures, flash, mouvement rapide, fondu progressif, clips bruités. |
+| Meilleure image par segment | Découper en K segments et retenir le maximum du score sur les frames candidates. | Plages plus courtes que K, plateau de scores, segments vides, VFR. |
+| Images-clés | Énumérer les échantillons sync du flux ; extraire l’image du timestamp retenu. | Source sans index, keyframes espacées, rotation/HDR, seeks imprécis. |
+
+Avant lancement, montrer un nombre/poids/temps estimés et expliquer l’incertitude. Affiner l’estimation après les premiers échantillons de sortie. L’estimateur doit utiliser la résolution, le format, la qualité, le ratio de réduction et une taille moyenne mesurée ; le temps doit intégrer les décodeurs réellement disponibles.
+
+### D. Netteté et qualité
+
+Calculer sur une miniature d’analyse bornée (par exemple 640×360), sans conserver des images plein format pour l’analyse. Combiner une variance du Laplacien, l’énergie de Tenengrad et une mesure d’anisotropie issue du tenseur de structure. Normaliser le résultat et conserver aussi les composantes brutes. Un score 0–100 doit être documenté comme un indice interne, pas comme une vérité universelle de netteté comparable entre caméras.
+
+Détecteur de noir/blanc/plat : utiliser luminance moyenne, écart-type et histogramme avec seuils réglables, puis montrer les rejets/restaurations. dHash doit être comparé à l’intérieur d’un projet avec un seuil réglable ; au-delà du seuil, proposer le doublon à examiner plutôt que détruire automatiquement une image. Pour « Affiner ±15 », analyser l’intervalle temporel réel autour du PTS de capture et conserver l’original tant que le remplacement n’a pas été confirmé.
+
+Visages/yeux : option hors ligne séparée, avec détection seulement. Limiter la cadence et la résolution de l’analyse ; afficher « indisponible » si le modèle intégré n’est pas présent. ML Kit bundled est immédiatement disponible hors ligne mais augmente la taille d’app ; la variante non bundled peut télécharger son modèle et ne convient pas à l’engagement « 100 % local, prêt hors ligne ». [ML Kit Android face detection](https://developers.google.com/ml-kit/vision/face-detection/android)
+
+### E. Galerie
+
+- `LazyVerticalGrid` Compose avec clés stables, miniatures, chargement à la demande et cache LRU borné. Ne jamais construire 10 000 bitmaps plein format dans l’état Compose.
+- Tri par timecode, score et similarité ; filtres favoris, doublons, corbeille, collections et tags.
+- Sélection : tap, appui long, sélectionner tout, plage par Shift sur clavier ; lasso pour tablette/PC si le pointeur est disponible.
+- Carte : score, timecode, favori, doublon possible, actions Affiner, exporter, copier, supprimer.
+- Lightbox : précédent/suivant, zoom, score et comparaison de deux à quatre images ; synchroniser le zoom et le point focal dans le comparateur.
+- Undo/redo à 50 niveaux pour les opérations de galerie : conserver une pile de commandes métier (IDs + valeurs avant/après), pas des copies répétées de bitmaps. La suppression de fichiers est différée jusqu’à expiration de l’historique ou corbeille vidée.
+
+### F. Export
+
+- Priorité V1 : JPEG, PNG, WebP ; qualité réglable quand le format le permet. AVIF et autres encodeurs n’apparaissent que si le test de capacité local passe.
+- Redimensionnement : natif, auto, personnalisé px/% avec ratio verrouillable ; crop 16:9, 1:1, 9:16, 4:3 ou libre ; filtrage haute qualité.
+- Retouches non destructives : rotation, retournement, luminosité, contraste, netteté douce et désentrelacement. Enregistrer les réglages au niveau capture ou preset, appliquer uniquement au rendu exporté.
+- Nommage dynamique : `{video}`, `{temps}`, `{frame}`, `{index}`, `{date}`, `{score}`, `{format}` ; prévisualiser le nom final et résoudre les collisions par suffixe ou confirmation.
+- EXIF : date, timecode, source si le conteneur de sortie les accepte. Purger par défaut les données sensibles ; ne pas injecter de GPS sans consentement. Prévoir un sidecar pour les métadonnées non représentables dans l’image.
+- Contact sheet : rendu canvas, paramètres colonnes/marges/timecode et sortie JPEG/PNG/PDF.
+- PDF : `PdfDocument` natif, avec limite/avertissement sur le nombre de pages et la résolution.
+- GIF : fonctionnalité séparée, à ajouter avec une dépendance d’encodage offline auditée côté licence et taille. Jamais de téléchargement d’outil ou de modèle pendant l’export.
+- Pause/reprise/annulation : lotir l’export, persister le dernier index terminé, supprimer ou réconcilier les fichiers temporaires. Ne pas annoncer une reprise si le format ou la destination ne permet pas de reconstruire l’état.
+- Rapport final : nombre, poids réel, durée et URI du dossier destination. Le bouton « Partager » utilise le Sharesheet et n’envoie rien avant le choix d’une autre app.
+
+### G. Bibliothèque
+
+Projets et exports récents en grille/table, recherche instantanée, filtres et tri. À la réouverture, restaurer plages, marqueurs, réglages, collections et position. Vérifier l’URI source ; si elle est devenue invalide, conserver l’état d’édition, bloquer seulement les actions qui nécessitent le média et proposer `ACTION_OPEN_DOCUMENT` pour le reconnecter.
+
+Remplacer `navigator.storage.estimate()` et `navigator.storage.persist()` par l’estimation d’espace Android et la gestion du stockage privé/SAF. Il n’existe pas d’équivalent natif qui transforme l’accès URI en droit global permanent.
+
+### H. Réglages, confidentialité, accessibilité
+
+Sept panneaux : Général, Export par défaut, Extraction, Performance, Confidentialité, Application, À propos. Langues app : français, anglais, allemand, espagnol et chinois simplifié. Ressources Android localisées avec anglais par défaut ; tester chaînes longues en allemand et chinois. Langue système ou sélection dans l’application selon décision produit.
+
+Thèmes : suivre le système, clair ivoire, sombre graphite ; quatre accents ambre, émeraude, océan, or. Accessibilité : TalkBack, contraste, taille du texte, animations réduites, focus visible, navigation clavier complète, états annoncés par texte/icône et non couleur seule, cibles tactiles recommandées d’au moins 48 dp.
+
+Confidentialité : aucune permission réseau, aucun SDK analytique, aucun modèle téléchargé. « 0 octet » ne doit être affiché comme chiffre mesuré qu’avec une vraie instrumentation décrite ; le statut peut dire « Aucun accès Internet déclaré dans l’app ». Ajouter un test de manifeste/depots qui échoue si une permission Internet ou un SDK réseau est introduit sans revue.
+
+### 7.1 Améliorations proposées
+
+Ces ajouts renforcent la fiabilité et l’usage professionnel sans retarder le premier parcours de capture. Les quatre premiers sont recommandés avant une diffusion large ; les autres peuvent suivre les retours des tests terrain.
+
+1. **Pipeline d’analyse unique.** Réutiliser les mêmes candidats d’images et résultats de décodage pour la timeline, les filtres de netteté, la sélection des meilleures images et la galerie. Identifier un candidat par source et timestamp PTS, éviter les recalculs inutiles et garder le cache borné en mémoire.
+2. **HDR et conversion de couleur explicites.** Conserver les métadonnées de couleur de la source, séparer l’aperçu de la conversion exportée, et proposer un choix clair entre conserver le rendu HDR quand la sortie le permet ou convertir en SDR. Tester HLG/PQ, 8/10 bits, rotation et absence de double tone mapping.
+3. **Confidentialité vérifiable.** Faire échouer le contrôle d’intégration continue si la permission `INTERNET` ou une dépendance réseau/analytique apparaît sans revue. Tester en mode avion. Afficher « Aucun accès Internet déclaré » pour la configuration ; n’annoncer un nombre d’octets mesuré qu’avec une mesure système documentée.
+4. **AVIF/HEIC conditionnels.** Détecter les encodeurs réellement disponibles et valider un encodage d’essai avant d’afficher ces formats. Garder JPEG, PNG et WebP comme solutions de repli ; signaler la version Android et l’appareil concernés dans la matrice de compatibilité.
+5. **Zone d’intérêt pour la netteté.** Permettre de noter la netteté sur l’image complète ou sur une zone choisie (visage, sujet, détail), sans supprimer ni remplacer la note globale. La zone doit rester modifiable et être conservée dans les réglages du projet.
+6. **Recettes de traitement par lot.** Enregistrer ensemble le mode d’extraction, les plages, seuils, filtres, recadrage, qualité et modèle de nommage. Demander la destination à chaque nouvelle exécution et laisser la recette modifiable avant lancement.
+7. **Molette de déplacement image par image.** Ajouter une commande glissée de précision pour parcourir les frames, avec pas fin ou rapide, retour visuel et alternatives accessibles au clavier et au lecteur d’écran. Le geste ne doit pas être l’unique moyen de navigation.
+8. **Sidecar CSV/JSON facultatif.** Fournir avec les images une table versionnée contenant le nom de sortie, le PTS, l’index de frame, les scores de netteté et les paramètres de rendu. Exclure par défaut les chemins complets, coordonnées GPS et autres données sensibles.
+9. **Matrice de compatibilité issue des essais.** Consigner modèle d’appareil, version Android, conteneur, codec/profil, profondeur couleur, HDR, encodeur de sortie et résultat observé. Séparer clairement « testé », « non testé » et « échec connu » ; ne pas déduire la compatibilité du seul nom de fichier.
+
+## 8. File de tâches et robustesse
+
+États de tâche : `QUEUED → RUNNING → PAUSED/CANCEL_REQUESTED → COMPLETED/FAILED/CANCELLED`. Enregistrer le dernier lot terminé. La progression UI doit survivre à la rotation d’écran et à la recréation de l’activité. Les événements rares et importants (erreur source, format indisponible) restent dans le projet ; les pourcentages fréquents ne doivent pas saturer Room.
+
+- Une tâche par vidéo par défaut ; limite de concurrence réglée selon RAM/décodeur de l’appareil. Le parallélisme doit être validé sur appareil, pas supposé.
+- `FrameExtractor` utilisé dans un contexte borné, refermé dans `use {}` ; aucune attente bloquante sur le thread principal. [Frame extraction guide](https://developer.android.com/media/media3/inspector/extract-frames)
+- Toutes les boucles de frame vérifient l’annulation, la limite de durée, l’espace libre et la disparition de l’URI.
+- Les opérations d’écriture utilisent des noms temporaires uniques et une publication atomique quand possible. Une reprise ne doit jamais écraser silencieusement une sortie déjà livrée.
+- Les erreurs sont localisées : URI , décodeur absent, piste vidéo absente, erreur codec, espace insuffisant, permission de destination perdue, annulation, erreur d’écriture.
+- Les notifications de progression n’apparaissent que pour un travail effectivement poursuivi en arrière-plan, selon les règles de la version Android. Implémenter et tester le timeout du service foreground si le type `mediaProcessing` est employé. [Foreground service timeouts](https://developer.android.com/develop/background-work/services/fgs/timeout)
+
+## 9. Qualité, mesures et recette
+
+### 9.1 Objectifs mesurables V1
+
+- L’ouverture d’une vidéo compatible présente son aperçu et ses métadonnées sans bloquer le thread UI.
+- Une frame manuelle est enregistrée une seule fois par action explicite et apparaît dans la galerie.
+- Le timecode est stable à la frame en CFR et basé sur PTS en VFR ; l’écart d’accès est affiché si le décodeur ne permet pas l’exactitude demandée.
+- La galerie reste fluide avec 10 000 métadonnées de captures sur un appareil de référence ; les bitmaps ne sont chargés qu’à l’écran.
+- Fermer puis rouvrir l’app restaure un projet dont l’URI est toujours valide ; si elle ne l’est plus, l’état reste intact et la reconnexion est proposée.
+- Exporter 100 images sans dépasser le budget mémoire défini par l’équipe, avec progression, erreur récupérable et suppression des temporaires après annulation.
+- En mode avion, toutes les fonctions V1 et le modèle bundled éventuel sont disponibles. Le test échoue si une requête réseau est tentée.
+
+### 9.2 Matrice de tests médias
+
+Créer des clips de test couvrant MP4/MOV/WebM/MKV/AVI/M4V/3GP, H.264, HEVC 8/10-bit, VP9, AV1 selon les appareils, audio présent/absent, CFR/VFR, portrait/rotation, HDR/BT.2020, fichier tronqué, URI révoquée, long-GOP, débit élevé et petite résolution. Mesurer par modèle Android et capacité du codec, puis publier une matrice de compatibilité consultable dans l’app.
+
+### 9.3 Tests automatisés
+
+- **Unitaires :** conversions PTS/timecode, bornes de plages, répartitions N, intervalles, coupe/scène, scores, dHash, seuils, nommage, collisions, EXIF, reprises et migrations Room.
+- **Instrumentation :** import SAF, intents partagés, permissions URI après redémarrage, orientation, sauvegarde vers SAF, annulation en arrière-plan, espace disque faible, Doze, timeout foreground et restauration du projet.
+- **UI Compose :** navigation complète, TalkBack semantics, clavier, sélection multiple, dialogue destructif, progressions/erreurs, tailles de police 100–200 %, thèmes clair/sombre et configurations étroites/tablettes.
+- **Performance :** 10 000 captures, grande vidéo, VFR, cache saturé, plusieurs projets, fuite de bitmaps, consommation mémoire et température sur appareils bas/moyen/haut de gamme.
+- **Confidentialité :** inspection du manifeste et dépendances, test en mode avion, proxy réseau de test, absence de télémétrie et comportement des exports/partages.
+
+## 10. Découpage de réalisation recommandé
+
+### Lot 0 — Socle et preuve hors ligne
+
+Créer l’app Compose, navigation, thème, traductions, manifeste minimal sans Internet, base Room/DataStore et tests. Ajouter un clip vidéo de test local embarqué uniquement dans le module de test, pas dans la version de production.
+
+**Livrable :** app qui démarre en mode avion, avec six onglets navigables et écrans vides propres.
+
+### Lot 1 — Import, métadonnées et frame manuelle
+
+Ajouter le sélecteur SAF, `ACTION_SEND`, Media3 lecteur/metadata, aperçu frame, PTS/timecode et capture JPEG vers stockage privé. Ajouter les états d’erreur et un premier écran Import.
+
+**Livrable :** « choisir → lire → pas à pas → capturer » validé sur la matrice minimale d’appareils.
+
+### Lot 2 — Galerie, Room et export de base
+
+Construire la grille paresseuse, favoris, corbeille et export JPEG/PNG/WebP via SAF. Persister le projet, reprendre après fermeture et gérer l’URI expirée.
+
+**Livrable :** un projet se rouvre, retrouve les captures et exporte sans réseau.
+
+### Lot 3 — Plages, marqueurs et extraction automatisée
+
+Ajouter les plages I/O multiples, intervalle, nombre fixe, marqueurs, estimations, worker annulable, rapport et historique d’actions.
+
+**Livrable :** les six modes de base sont opérationnels ; scènes, meilleure frame et images-clés ne sont déclarés « prêts » qu’après leurs tests dédiés.
+
+### Lot 4 — Analyse, organisation et formats avancés
+
+Ajouter score calibré, heatmap, filtres, dHash, collections/tags, comparaison, affinage ±15, partage, planche contact/PDF, face detection offline, GIF et AVIF conditionnels.
+
+**Livrable :** tests de performance et de capacité par appareil, licence des encodeurs vérifiée et comportement dégradé documenté.
+
+### Lot 5 — Publication et maintenance
+
+Tests Android 16/API 36, politiques Play, accessibilité, sécurité, sauvegardes, règles de versionnement des migrations et documentation support.
+
+## 11. Consignes précises pour la première tâche de développement
+
+1. Créer le dépôt `photogramme-android` et une branche `feature/android-shell`.
+2. Créer une app Android Kotlin Compose avec namespace `com.photogramme`, catalogue Gradle versionné, `targetSdk = 36` pour Play et `compileSdk` stable compatible avec la version Compose choisie.
+3. Ajouter uniquement Compose Material 3, Navigation Compose, Lifecycle ViewModel, Room/KSP, DataStore, WorkManager et Media3 1.11.1 (`media3-exoplayer`, `media3-ui`, `media3-extractor`, `media3-inspector`, `media3-inspector-frame`).
+4. Vérifier le manifeste : ne pas ajouter `INTERNET`, accès stockage global, analytics ou dépendance au téléchargement d’un modèle.
+5. Construire les six destinations et les sous-onglets décrits, d’abord avec un clip de test local et des états de chargement/vide/erreur.
+6. Ajouter l’interface `VideoRepository` et un premier adaptateur Media3. Conserver les PTS microsecondes ; ne pas calculer les timestamps VFR à partir d’une cadence nominale.
+7. Écrire des tests unitaires pour le timecode et les plages avant d’ajouter les six modes d’extraction.
+8. Ajouter la capture manuelle et vérifier le trajet complet de l’URI vers stockage privé, Room, affichage galerie et export SAF.
+9. Lancer l’app sur au moins deux appareils physiques avec codecs différents et en mode avion. Consigner codecs, API Android, durée, RAM, échec et résultat pour chaque fixture.
+10. N’annoncer aucun mode comme « précis » ni aucun conteneur comme « pris en charge » avant d’avoir un critère d’acceptation vérifié.
+
+## 12. Sources officielles
+
+- [Media3 — versions et dépendances](https://developer.android.com/jetpack/androidx/releases/media3)
+- [Android Media3 — extraire des frames](https://developer.android.com/media/media3/inspector/extract-frames)
+- [Google Play — niveau d’API cible requis](https://developer.android.com/google/play/requirements/target-sdk)
+- [Android — limites des services foreground](https://developer.android.com/develop/background-work/services/fgs/timeout)
+- [ML Kit — détection de visages Android, modèles bundled et unbundled](https://developers.google.com/ml-kit/vision/face-detection/android)
+- [Jetpack Compose — publication stable de novembre 2026](https://developer.android.com/blog/posts/jetpack-compose-november-2026-release)
+- [Jetpack Compose — versions et compilateur](https://developer.android.com/develop/ui/compose/setup-compose-dependencies-and-compiler)

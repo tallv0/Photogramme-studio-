@@ -1,0 +1,160 @@
+@import "tailwindcss";
+@import "tw-animate-css";
+
+@custom-variant dark (&:is(.dark *));
+
+/* Langdock design tokens. The black scale and brand blue mirror the product's
+   Tailwind theme so generated apps look like Langdock rather than stock
+   shadcn. --primary-color is the fallback for the workspace brand colour,
+   which the host supplies at runtime (src/lib/theme.ts). */
+:root {
+  color-scheme: light;
+  --primary-color: 68 105 252;
+
+  --background: rgb(251 250 249);
+  --foreground: rgb(43 44 50);
+  --card: rgb(255 255 255);
+  --card-foreground: rgb(43 44 50);
+  --popover: rgb(255 255 255);
+  --popover-foreground: rgb(43 44 50);
+  --primary: rgb(var(--primary-color));
+  --primary-foreground: rgb(255 255 255);
+  --secondary: rgb(245 244 242);
+  --secondary-foreground: rgb(43 44 50);
+  --muted: rgb(241 240 238);
+  --muted-foreground: rgb(114 115 118);
+  --accent: rgb(245 244 242);
+  --accent-foreground: rgb(43 44 50);
+  --destructive: rgb(239 68 68);
+  --destructive-foreground: rgb(255 255 255);
+  --border: rgb(232 231 228);
+  --input: rgb(232 231 228);
+  --ring: rgb(var(--primary-color));
+  --radius: 0.5rem;
+}
+
+.dark {
+  color-scheme: dark;
+  --background: rgb(31 32 38);
+  --foreground: rgb(245 244 242);
+  --card: rgb(43 44 50);
+  --card-foreground: rgb(245 244 242);
+  --popover: rgb(55 56 61);
+  --popover-foreground: rgb(245 244 242);
+  --primary: rgb(var(--primary-color));
+  --primary-foreground: rgb(255 255 255);
+  --secondary: rgb(55 56 61);
+  --secondary-foreground: rgb(245 244 242);
+  --muted: rgb(37 38 44);
+  --muted-foreground: rgb(161 161 163);
+  --accent: rgb(67 68 73);
+  --accent-foreground: rgb(245 244 242);
+  --destructive: rgb(239 68 68);
+  --destructive-foreground: rgb(255 255 255);
+  --border: rgb(255 255 255 / 0.1);
+  --input: rgb(255 255 255 / 0.15);
+  --ring: rgb(var(--primary-color));
+}
+
+/* The brand colour can have any lightness, so text on it is near-black on
+   light fills and white otherwise. */
+@supports (color: oklch(from red l c h)) {
+  :root,
+  .dark {
+    --primary-foreground: oklch(
+      from var(--primary) clamp(0.21, (0.72 - l) * 1000, 1) 0 0
+    );
+  }
+}
+
+@theme inline {
+  --color-background: var(--background);
+  --color-foreground: var(--foreground);
+  --color-card: var(--card);
+  --color-card-foreground: var(--card-foreground);
+  --color-popover: var(--popover);
+  --color-popover-foreground: var(--popover-foreground);
+  --color-primary: var(--primary);
+  --color-primary-foreground: var(--primary-foreground);
+  --color-secondary: var(--secondary);
+  --color-secondary-foreground: var(--secondary-foreground);
+  --color-muted: var(--muted);
+  --color-muted-foreground: var(--muted-foreground);
+  --color-accent: var(--accent);
+  --color-accent-foreground: var(--accent-foreground);
+  --color-destructive: var(--destructive);
+  --color-destructive-foreground: var(--destructive-foreground);
+  --color-border: var(--border);
+  --color-input: var(--input);
+  --color-ring: var(--ring);
+  --radius-sm: calc(var(--radius) - 4px);
+  --radius-md: calc(var(--radius) - 2px);
+  --radius-lg: var(--radius);
+  --radius-xl: calc(var(--radius) + 4px);
+}
+
+@layer base {
+  * {
+    @apply border-border;
+  }
+
+  body {
+    @apply bg-background text-foreground antialiased;
+    margin: 0;
+    min-height: 100vh;
+    font-family:
+      ui-sans-serif,
+      system-ui,
+      -apple-system,
+      BlinkMacSystemFont,
+      "Segoe UI",
+      Roboto,
+      "Helvetica Neue",
+      Arial,
+      sans-serif;
+  }
+
+  #root {
+    min-height: 100vh;
+  }
+}
+
+.app-light {
+  color-scheme: light;
+  --background: rgb(251 250 249);
+  --foreground: rgb(43 44 50);
+  --card: rgb(255 255 255);
+  --card-foreground: rgb(43 44 50);
+  --popover: rgb(255 255 255);
+  --popover-foreground: rgb(43 44 50);
+  --secondary: rgb(245 244 242);
+  --secondary-foreground: rgb(43 44 50);
+  --muted: rgb(241 240 238);
+  --muted-foreground: rgb(92 93 98);
+  --accent: rgb(245 244 242);
+  --accent-foreground: rgb(43 44 50);
+  --border: rgb(215 214 211);
+  --input: rgb(215 214 211);
+}
+
+.high-contrast {
+  --muted-foreground: rgb(74 75 80);
+  --border: rgb(150 151 155);
+  --input: rgb(150 151 155);
+}
+
+.dark.high-contrast {
+  --muted-foreground: rgb(220 220 222);
+  --border: rgb(190 190 194);
+  --input: rgb(190 190 194);
+}
+
+.reduced-motion *,
+.reduced-motion *::before,
+.reduced-motion *::after {
+  animation-duration: 0.01ms !important;
+  animation-iteration-count: 1 !important;
+  scroll-behavior: auto !important;
+  transition-duration: 0.01ms !important;
+}
+
